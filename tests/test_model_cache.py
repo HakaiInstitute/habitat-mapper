@@ -12,6 +12,7 @@ from habitat_mapper.config import ModelConfig
 from tests.helpers import FakeResponse
 
 if TYPE_CHECKING:
+    from collections.abc import Callable, Iterator
     from pathlib import Path
 
 URL = "https://example.com/models/model.onnx?download=1"
@@ -118,3 +119,30 @@ def test_clear_deletes_every_cached_file(tmp_path: Path, responses: list[FakeRes
 
     assert cache.clear() == []
     assert not cache.is_cached(_config())
+
+
+class _InterruptedResponse(FakeResponse):
+    """Sends half its body, then runs `meanwhile`, e.g. another download, then sends the rest."""
+
+    def __init__(self, body: bytes, meanwhile: Callable[[], object]) -> None:
+        super().__init__(body)
+        self.meanwhile = meanwhile
+
+    def iter_content(self, chunk_size: int) -> Iterator[bytes]:
+        half = len(self.body) // 2
+        yield self.body[:half]
+        self.meanwhile()
+        yield self.body[half:]
+
+
+def test_two_downloads_of_one_model_at_once_both_succeed(tmp_path: Path, responses: list[FakeResponse]) -> None:
+    # E.g. the desktop app's Models dialog downloads a model while a run fetches the same one
+    def download_again() -> None:
+        assert ModelCache(tmp_path).fetch(_config()).read_bytes() == BODY
+
+    responses.extend([_InterruptedResponse(BODY, download_again), FakeResponse(BODY)])
+
+    path = ModelCache(tmp_path).fetch(_config())
+
+    assert path.read_bytes() == BODY
+    assert list(path.parent.iterdir()) == [path]
