@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import itertools
+import os
+import tempfile
 from pathlib import Path
 from typing import TYPE_CHECKING
 
@@ -145,11 +147,16 @@ class ModelCache:
 def _download(url: str, path: Path, add_task: Callable[[int | None], ProgressTask]) -> None:
     """Download a file to path, through a temporary file beside it.
 
+    The temporary file has a name of its own, so two downloads of the same file at once, e.g. from the desktop app's
+    Models dialog and a run, don't write to one file. Each moves its complete copy into place.
+
     Raises:
         OSError: If the server sent less than it said it would.
     """
     path.parent.mkdir(parents=True, exist_ok=True)
-    partial = path.with_name(f"{path.name}.part")
+    fd, name = tempfile.mkstemp(dir=path.parent, prefix=f"{path.name}.", suffix=".part")
+    os.close(fd)
+    partial = Path(name)
     try:
         with requests.get(url, stream=True, timeout=_TIMEOUT) as response:
             response.raise_for_status()
