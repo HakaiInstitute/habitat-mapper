@@ -450,3 +450,44 @@ def test_kernel_sum() -> None:
     a = output[0]
     # Each output pixels should sum to 1
     assert np.allclose(a, 1.0)
+
+
+def test_step_without_logits_matches_adding_zeros() -> None:
+    # Tiles with nothing to segment pass None. Wherever the register holds nothing it says so with None rather than
+    # blending zeros, and elsewhere it gives what adding a tile of zeros gives
+    h, w, s, n = 70, 95, 20, 2
+    reference = NumpyMemoryRegister(image_width=w, register_depth=n, window_size=s, kernel=BartlettHannKernel)
+    register = NumpyMemoryRegister(image_width=w, register_depth=n, window_size=s, kernel=BartlettHannKernel)
+    rng = np.random.default_rng(0)
+    scored = {(10, 20), (10, 30), (40, 70)}
+    popped_nothing = popped_zeros = 0
+
+    for row_off in range(0, h - s // 2, s // 2):
+        for col_off in range(0, w - s // 2, s // 2):
+            img_window = windows.Window(
+                row_off=row_off, col_off=col_off, height=min(s, h - row_off), width=min(s, w - col_off)
+            )
+            edges = {
+                "top": row_off == 0,
+                "left": col_off == 0,
+                "bottom": row_off + s >= h,
+                "right": col_off + s >= w,
+            }
+            logits = rng.uniform(size=(n, s, s)) if (row_off, col_off) in scored else None
+
+            expected, expected_win = reference._step(
+                np.zeros((n, s, s)) if logits is None else logits, img_window, **edges
+            )
+            preds, win = register._step(logits, img_window, **edges)
+
+            assert win == expected_win
+            if preds is None:
+                popped_nothing += 1
+                np.testing.assert_array_equal(expected, 0)
+            else:
+                popped_zeros += logits is None
+                np.testing.assert_array_equal(preds, expected)
+
+    # Blank tiles both far from and next to the scored ones
+    assert popped_nothing > 0
+    assert popped_zeros > 0
