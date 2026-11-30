@@ -955,7 +955,7 @@ wheels = [
 
 [[package]]
 name = "habitat-mapper"
-version = "0.18.0b3"
+version = "0.18.0"
 source = { editable = "." }
 dependencies = [
     { name = "cyclopts" },
