@@ -32,6 +32,17 @@ def test_add_skips_images_already_queued_and_name_clashes() -> None:
     assert [item.input_path.name for item in queue.items] == ["a.tif", "S2B_X.SAFE", "b.tif"]
 
 
+def test_add_treats_names_differing_only_in_case_as_a_clash() -> None:
+    # Windows and macOS volumes usually ignore case, so these results would overwrite each other
+    queue = _queue("flight1/Survey.tif")
+
+    result = queue.add([Path("/data/flight2/survey.tif"), Path("/data/flight3/SURVEY.tif")])
+
+    assert result.added == []
+    assert result.clashes == 2
+    assert [item.input_path for item in queue.items] == [Path("/data/flight1/Survey.tif")]
+
+
 def test_add_says_nothing_when_everything_is_added() -> None:
     assert BatchQueue().add([Path("/a.tif")]).message == ""
 

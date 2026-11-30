@@ -100,6 +100,15 @@ def output_stem(input_path: Path) -> str:
     return stem
 
 
+def _stem_key(input_path: Path) -> str:
+    """Key an input's output stem as a case-insensitive file system would compare it.
+
+    Returns:
+        The output stem, case-folded.
+    """
+    return output_stem(input_path).casefold()
+
+
 def output_path_for(input_path: Path, output_dir: Path, model_name: str, revision: str) -> Path:
     """Name the output for an input image, e.g. `survey_kelp_rgb_20240722.tif`.
 
@@ -180,23 +189,24 @@ class BatchQueue:
     def add(self, paths: Iterable[Path]) -> AddResult:
         """Queue images, skipping ones already queued.
 
-        A .SAFE folder and its .zip give results with the same name, so only one of them is queued.
+        A .SAFE folder and its .zip give results with the same name, so only one of them is queued. Names
+        differing only in case clash too, as Windows and macOS volumes usually treat them as one file.
 
         Returns:
             Which images were queued.
         """
         queued = {item.input_path for item in self.items}
-        stems = {output_stem(item.input_path) for item in self.items}
+        stems = {_stem_key(item.input_path) for item in self.items}
         added: list[Path] = []
         clashes = 0
         for path in paths:
             if path in queued:
                 continue
-            if output_stem(path) in stems:
+            if _stem_key(path) in stems:
                 clashes += 1
                 continue
             queued.add(path)
-            stems.add(output_stem(path))
+            stems.add(_stem_key(path))
             added.append(path)
             self.items.append(BatchItem(path))
         return AddResult(added, clashes)
