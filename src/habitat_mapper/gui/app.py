@@ -976,10 +976,12 @@ class MainWindow(QMainWindow):
             # Only one model is kept loaded, since each can take a lot of memory
             model = self._loaded_model = model_registry[name, revision]
 
-        # Images already done with this model and output folder aren't run again
-        pending = self._batch.pending(output_dir, name, revision)
+        # Images already done with this model, options and output folder aren't run again
+        pending = self._batch.pending(output_dir, name, revision, options)
         if not pending:
-            QMessageBox.information(self, "Nothing to run", "Every image has already been run with this model.")
+            QMessageBox.information(
+                self, "Nothing to run", "Every image has already been run with this model and these options."
+            )
             return
 
         skip_existing = False
@@ -995,7 +997,7 @@ class MainWindow(QMainWindow):
                 return
             skip_existing = answer == QMessageBox.StandardButton.No
 
-        jobs = self._batch.start_run(output_dir, name, revision, skip_existing=skip_existing)
+        jobs = self._batch.start_run(output_dir, name, revision, options, skip_existing=skip_existing)
         for row, item in enumerate(self._batch.items):
             self._set_status(row, item.status, item.error or "")
         if not jobs:

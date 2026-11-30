@@ -12,7 +12,7 @@ if TYPE_CHECKING:
     from collections.abc import Iterable
     from pathlib import Path
 
-    from habitat_mapper.config import ModelConfig
+    from habitat_mapper.config import ModelConfig, SegmentOptions
 
 
 class Status(Enum):
@@ -37,6 +37,7 @@ class BatchItem:
         error: Why processing failed, if it did.
         model_name: Model the output was made with, to colour and label it.
         model_revision: Revision of that model.
+        options: Processing options the output was made with.
     """
 
     input_path: Path
@@ -45,6 +46,7 @@ class BatchItem:
     error: str | None = None
     model_name: str | None = None
     model_revision: str | None = None
+    options: SegmentOptions | None = None
 
 
 def preview_model(item: BatchItem | None, chosen: ModelConfig) -> ModelConfig:
@@ -204,21 +206,24 @@ class BatchQueue:
         for row in sorted(set(rows), reverse=True):
             del self.items[row]
 
-    def pending(self, output_dir: Path, model_name: str, revision: str) -> list[BatchItem]:
-        """The images a run would segment, leaving out ones already done with this model and output folder.
+    def pending(self, output_dir: Path, model_name: str, revision: str, options: SegmentOptions) -> list[BatchItem]:
+        """The images a run would segment, leaving out ones already done with this model, options and output folder.
 
         Returns:
             The images, in queue order.
         """
-        return [item for item in self.items if not self._is_done(item, output_dir, model_name, revision)]
+        return [item for item in self.items if not self._is_done(item, output_dir, model_name, revision, options)]
 
-    def start_run(self, output_dir: Path, model_name: str, revision: str, *, skip_existing: bool) -> list[Job]:
-        """Mark each pending image queued or skipped, and record the model and output it will have.
+    def start_run(
+        self, output_dir: Path, model_name: str, revision: str, options: SegmentOptions, *, skip_existing: bool
+    ) -> list[Job]:
+        """Mark each pending image queued or skipped, and record the model, options and output it will have.
 
         Args:
             output_dir: Folder to write the results to.
             model_name: Model to run.
             revision: Revision of the model.
+            options: Processing options to run with.
             skip_existing: Skip images whose result already exists, rather than overwrite it.
 
         Returns:
@@ -226,10 +231,10 @@ class BatchQueue:
         """
         jobs = []
         for row, item in enumerate(self.items):
-            if self._is_done(item, output_dir, model_name, revision):
+            if self._is_done(item, output_dir, model_name, revision, options):
                 continue
             item.output_path = output_path_for(item.input_path, output_dir, model_name, revision)
-            item.model_name, item.model_revision = model_name, revision
+            item.model_name, item.model_revision, item.options = model_name, revision, options
             item.error = None
             if skip_existing and item.output_path.exists():
                 item.status = Status.SKIPPED
@@ -255,6 +260,11 @@ class BatchQueue:
         return ", ".join(f"{count} {status.value.lower()}" for status in Status if (count := self.count(status)))
 
     @staticmethod
-    def _is_done(item: BatchItem, output_dir: Path, model_name: str, revision: str) -> bool:
+    def _is_done(item: BatchItem, output_dir: Path, model_name: str, revision: str, options: SegmentOptions) -> bool:
         output_path = output_path_for(item.input_path, output_dir, model_name, revision)
-        return item.status is Status.DONE and item.output_path == output_path and output_path.is_file()
+        return (
+            item.status is Status.DONE
+            and item.output_path == output_path
+            and item.options == options
+            and output_path.is_file()
+        )

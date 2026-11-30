@@ -140,6 +140,21 @@ def test_running_again_only_runs_what_isnt_done(
     assert dialogs.shown == ["Nothing to run"]
 
 
+def test_changing_the_options_runs_done_images_again(
+    qtbot: QtBot, window: app_module.MainWindow, tmp_path: Path, dialogs: Dialogs
+) -> None:
+    window._add_paths(_images(tmp_path, 1))
+    _run(qtbot, window)
+
+    window._blur.setValue(5)
+    _run(qtbot, window)
+
+    # The result is overwritten with one made with the new options
+    assert dialogs.shown == ["Results already exist"]
+    assert _statuses(window) == [Status.DONE]
+    assert window._batch.items[0].options == window._options()
+
+
 @pytest.mark.parametrize(
     ("answer", "statuses"),
     [

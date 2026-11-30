@@ -6,11 +6,13 @@ from pathlib import Path
 
 import pytest
 
+from habitat_mapper.config import SegmentOptions
 from habitat_mapper.gui.batch import BatchItem, BatchQueue, Job, Status, preview_caption, preview_model
 from habitat_mapper.gui.model_info import parse_band_order, parse_options
 from habitat_mapper.registry import model_registry
 
 OUT = Path("/out")
+OPTIONS = SegmentOptions()
 
 
 def _queue(*names: str) -> BatchQueue:
@@ -45,7 +47,7 @@ def test_remove_takes_rows_out() -> None:
 def test_start_run_queues_every_image_and_records_the_model() -> None:
     queue = _queue("a.tif", "b.tif")
 
-    jobs = queue.start_run(OUT, "kelp-rgb", "20240722", skip_existing=False)
+    jobs = queue.start_run(OUT, "kelp-rgb", "20240722", OPTIONS, skip_existing=False)
 
     assert jobs == [
         Job(0, Path("/data/a.tif"), OUT / "a_kelp_rgb_20240722.tif"),
@@ -56,23 +58,60 @@ def test_start_run_queues_every_image_and_records_the_model() -> None:
         assert (item.model_name, item.model_revision) == ("kelp-rgb", "20240722")
 
 
-def test_images_done_with_the_same_model_and_folder_arent_run_again() -> None:
+def _run_done(queue: BatchQueue, output_dir: Path, options: SegmentOptions = OPTIONS) -> None:
+    """Run every pending image, as if each finished and wrote its result."""
+    for job in queue.start_run(output_dir, "kelp-rgb", "20240722", options, skip_existing=False):
+        job.output_path.touch()
+        queue.items[job.row].status = Status.DONE
+
+
+def test_images_done_with_the_same_model_options_and_folder_arent_run_again(tmp_path: Path) -> None:
     queue = _queue("a.tif", "b.tif")
-    for job in queue.start_run(OUT, "kelp-rgb", "20240722", skip_existing=False):
+    for job in queue.start_run(tmp_path, "kelp-rgb", "20240722", OPTIONS, skip_existing=False):
+        job.output_path.touch()
         queue.items[job.row].status = Status.DONE if job.row == 0 else Status.FAILED
 
-    assert [item.input_path.name for item in queue.pending(OUT, "kelp-rgb", "20240722")] == ["b.tif"]
-    assert [job.row for job in queue.start_run(OUT, "kelp-rgb", "20240722", skip_existing=False)] == [1]
+    assert [item.input_path.name for item in queue.pending(tmp_path, "kelp-rgb", "20240722", OPTIONS)] == ["b.tif"]
+    jobs = queue.start_run(tmp_path, "kelp-rgb", "20240722", OPTIONS, skip_existing=False)
+    assert [job.row for job in jobs] == [1]
     # Another model, or another folder, runs everything again
-    assert len(queue.pending(OUT, "kelp-rgb", "20231214")) == 2
-    assert len(queue.pending(Path("/elsewhere"), "kelp-rgb", "20240722")) == 2
+    assert len(queue.pending(tmp_path, "kelp-rgb", "20231214", OPTIONS)) == 2
+    assert len(queue.pending(tmp_path / "elsewhere", "kelp-rgb", "20240722", OPTIONS)) == 2
+
+
+@pytest.mark.parametrize(
+    "options",
+    [
+        SegmentOptions(band_order=[3, 2, 1]),
+        SegmentOptions(blur_kernel_size=5),
+        SegmentOptions(morph_kernel_size=3),
+        SegmentOptions(crop_size=512),
+    ],
+)
+def test_changing_the_options_runs_done_images_again(tmp_path: Path, options: SegmentOptions) -> None:
+    queue = _queue("a.tif")
+    _run_done(queue, tmp_path)
+
+    assert queue.pending(tmp_path, "kelp-rgb", "20240722", options) == queue.items
+    jobs = queue.start_run(tmp_path, "kelp-rgb", "20240722", options, skip_existing=False)
+    assert [job.row for job in jobs] == [0]
+    assert queue.items[0].options == options
+
+
+def test_images_whose_result_was_deleted_are_run_again(tmp_path: Path) -> None:
+    queue = _queue("a.tif", "b.tif")
+    _run_done(queue, tmp_path)
+
+    (tmp_path / "a_kelp_rgb_20240722.tif").unlink()
+
+    assert [item.input_path.name for item in queue.pending(tmp_path, "kelp-rgb", "20240722", OPTIONS)] == ["a.tif"]
 
 
 def test_start_run_clears_the_last_runs_error() -> None:
     queue = _queue("a.tif")
     queue.items[0].status, queue.items[0].error = Status.FAILED, "out of memory"
 
-    queue.start_run(OUT, "kelp-rgb", "20240722", skip_existing=False)
+    queue.start_run(OUT, "kelp-rgb", "20240722", OPTIONS, skip_existing=False)
 
     assert queue.items[0].error is None
 
@@ -83,7 +122,7 @@ def test_existing_results_are_skipped_or_overwritten(tmp_path: Path, skip_existi
     queue.add([tmp_path / "a.tif", tmp_path / "b.tif"])
     (tmp_path / "a_kelp_rgb_20240722.tif").touch()
 
-    jobs = queue.start_run(tmp_path, "kelp-rgb", "20240722", skip_existing=skip_existing)
+    jobs = queue.start_run(tmp_path, "kelp-rgb", "20240722", OPTIONS, skip_existing=skip_existing)
 
     assert [job.row for job in jobs] == ([1] if skip_existing else [0, 1])
     assert queue.items[0].status is (Status.SKIPPED if skip_existing else Status.QUEUED)
