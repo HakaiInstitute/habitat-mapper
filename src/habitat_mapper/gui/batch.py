@@ -257,4 +257,4 @@ class BatchQueue:
     @staticmethod
     def _is_done(item: BatchItem, output_dir: Path, model_name: str, revision: str) -> bool:
         output_path = output_path_for(item.input_path, output_dir, model_name, revision)
-        return item.status is Status.DONE and item.output_path == output_path
+        return item.status is Status.DONE and item.output_path == output_path and output_path.is_file()
