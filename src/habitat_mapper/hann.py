@@ -173,29 +173,47 @@ class NumpyMemoryRegister:
 
     def _step(
         self,
-        new_logits: np.ndarray,
+        new_logits: np.ndarray | None,
         img_window: Window,
         *,
         top: bool,
         bottom: bool,
         left: bool,
         right: bool,
-    ) -> tuple[np.ndarray, Window]:
+    ) -> tuple[np.ndarray | None, Window]:
+        """Add a tile's logits to the register, and pop the part of the result no later tile overlaps.
+
+        Args:
+            new_logits: The tile's logits, or None if the tile adds nothing.
+            img_window: The tile's window, clipped to the image.
+            top: If the tile is in the image's first row.
+            bottom: If the tile is in the image's last row.
+            left: If the tile is in the image's first column.
+            right: If the tile is in the image's last column.
+
+        Returns:
+            The popped logits and their window. The logits are None if they are all zero because no tile added
+            anything to them.
+        """
+        cols = slice(img_window.col_off, img_window.col_off + self.ws)
+        if new_logits is None and not self.register[:, :, cols].any():
+            # Moving zeros around leaves the register as it is, so there is nothing to do but say which part is popped
+            height = img_window.height if bottom else min(self.hws, img_window.height)
+            width = img_window.width if right else min(self.hws, img_window.width)
+            return None, Window(col_off=img_window.col_off, row_off=img_window.row_off, height=height, width=width)
+
         # Read data from the registry to update with the new logits
         # |a|b| |
         # |c|d| |
-        logits_abcd = self.register[
-            :,
-            :,
-            img_window.col_off : img_window.col_off + self.ws,
-        ].copy()
-        logits_abcd += self.kernel(
-            new_logits,
-            top=top,
-            bottom=bottom,
-            left=left,
-            right=right,
-        )
+        logits_abcd = self.register[:, :, cols].copy()
+        if new_logits is not None:
+            logits_abcd += self.kernel(
+                new_logits,
+                top=top,
+                bottom=bottom,
+                left=left,
+                right=right,
+            )
 
         if right and bottom:
             # Need to return entire window

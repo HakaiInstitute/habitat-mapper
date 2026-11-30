@@ -223,9 +223,22 @@ class TIFFReader(ImageReader):
         Raises:
             ValueError: If band_order has a band index the image doesn't have.
         """
+        # A boundless read goes through a VRT built for each call, which takes about twice as long as a plain read, so
+        # windows inside the image are read plainly. A plain read given a fill value fills the pixels the dataset's mask
+        # hides, e.g. where a fourth band GDAL takes for alpha is 0, so the fill value goes only to boundless reads
+        inside = (
+            window.row_off >= 0
+            and window.col_off >= 0
+            and window.row_off + window.height <= self.height
+            and window.col_off + window.width <= self.width
+        )
+        options: dict[str, object] = {"window": window}
+        if boundless and not inside:
+            options |= {"boundless": True, "fill_value": fill_value}
+
         if band_order is None:
             # Read all bands
-            data = self._src.read(window=window, boundless=boundless, fill_value=fill_value)
+            data = self._src.read(**options)
         else:
             # Validate band indices
             if any(b < 1 or b > self.num_bands for b in band_order):
@@ -235,7 +248,7 @@ class TIFFReader(ImageReader):
                 )
 
             # Read selected bands in the specified order
-            data = self._src.read(indexes=band_order, window=window, boundless=boundless, fill_value=fill_value)
+            data = self._src.read(indexes=band_order, **options)
 
         return data
 
