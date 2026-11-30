@@ -19,7 +19,7 @@ from rasterio.transform import from_origin
 from habitat_mapper.config import ModelConfig
 
 if TYPE_CHECKING:
-    from collections.abc import Sequence
+    from collections.abc import Iterable, Sequence
     from pathlib import Path
 
     from rasterio.windows import Window
@@ -68,7 +68,7 @@ class FakeResponse:
         if self.status >= 400:
             raise requests.HTTPError(f"{self.status} error")
 
-    def iter_content(self, chunk_size: int) -> list[bytes]:
+    def iter_content(self, chunk_size: int) -> Iterable[bytes]:
         return [self.body[i : i + chunk_size] for i in range(0, len(self.body), chunk_size)]
 
 
