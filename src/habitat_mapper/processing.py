@@ -313,9 +313,8 @@ class ImageProcessor:
             yield clipped_window, np.full((clipped_window.height, clipped_window.width), default, dtype=np.uint8)
             return
 
-        if model_output is None:
-            scores = np.zeros((register.n, window.height, window.width), dtype=np.float32)
-        else:
+        scores = None
+        if model_output is not None:
             coverage = np.ones((1, *model_output.shape[1:]), dtype=model_output.dtype)
             scores = np.concatenate([model_output, coverage])
 
@@ -327,6 +326,10 @@ class ImageProcessor:
             left=clipped_window.col_off == 0,
             right=clipped_window.col_off + clipped_window.width >= width,
         )
+        if blended is None:
+            # No tile with something to segment covered these pixels
+            yield write_window, np.full((write_window.height, write_window.width), default, dtype=np.uint8)
+            return
         classes = self.model.postprocess(blended[:-1])
         yield write_window, np.where(blended[-1] > 0, classes, default).astype(np.uint8)
 

@@ -64,3 +64,28 @@ def test_batches_with_multiple_blank_tiles(tmp_path: Path, batch_size: int) -> N
     assert np.all(result[:, textured] == PREDICTED_CLASS)
     assert np.all(result[:, : CROP_SIZE * 2] == DEFAULT_OUTPUT_VALUE)
     assert np.all(result[:, CROP_SIZE * 6 :] == DEFAULT_OUTPUT_VALUE)
+
+
+def test_pixels_no_tile_scored_are_not_classified(tmp_path: Path) -> None:
+    # One textured tile in a corner of a blank image. Away from it, nothing has been scored, so the model is never asked
+    # to classify those pixels, which get the default output value directly
+    size = CROP_SIZE * 6
+    data = np.zeros((3, size, size), dtype=np.uint8)
+    data[:, :CROP_SIZE, :CROP_SIZE] = np.random.default_rng(0).integers(1, 255, size=(3, CROP_SIZE, CROP_SIZE))
+    write_raster(tmp_path / "input.tif", data)
+    model = make_stub_model(predicted_class=PREDICTED_CLASS, default_output_value=DEFAULT_OUTPUT_VALUE)
+    processor = ImageProcessor(
+        model=model,
+        config=ProcessingConfig(crop_size=CROP_SIZE, batch_size=4, blur_kernel_size=0, band_order=[1, 2, 3]),
+        progress=NullProgressReporter,
+    )
+
+    processor.run(tmp_path / "input.tif", tmp_path / "output.tif")
+
+    classified = [call.args[0] for call in model.postprocess.call_args_list]
+    assert classified
+    assert all(scores.any() for scores in classified)
+    expected = np.full((size, size), DEFAULT_OUTPUT_VALUE, dtype=np.uint8)
+    expected[: CROP_SIZE * 3 // 2, : CROP_SIZE * 3 // 2] = PREDICTED_CLASS
+    with rasterio.open(tmp_path / "output.tif") as dst:
+        np.testing.assert_array_equal(dst.read(1), expected)

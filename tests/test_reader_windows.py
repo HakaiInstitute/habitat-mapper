@@ -6,6 +6,7 @@ from typing import TYPE_CHECKING
 
 import numpy as np
 import pytest
+import rasterio._io
 from rasterio.windows import Window
 
 from habitat_mapper.reader import ImageReader, SAFEReader, TIFFReader
@@ -72,3 +73,34 @@ def test_read_window_rejects_missing_bands(
     reader, _ = reader_and_image
     with pytest.raises(ValueError, match="Band order"):
         reader.read_window(Window(0, 0, 4, 4), band_order=band_order)
+
+
+def test_tiff_reader_reads_windows_inside_the_image_without_a_vrt(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    # A boundless read builds a VRT for each call, which doubles the time to read a tile
+    image = np.random.default_rng(0).integers(1, 255, size=(3, SAFE_SIZE, SAFE_SIZE)).astype(np.uint8)
+    reader = TIFFReader(write_raster(tmp_path / "image.tif", image))
+    window = Window(2, 3, 8, 8)
+
+    def no_vrt(*args: object, **kwargs: object) -> str:
+        raise AssertionError("read through a VRT")
+
+    monkeypatch.setattr(rasterio._io, "_boundless_vrt_doc", no_vrt)
+
+    data = reader.read_window(window, band_order=[3, 1], boundless=True, fill_value=FILL)
+
+    np.testing.assert_array_equal(data, _expected(image, window, [3, 1]))
+
+
+@pytest.mark.parametrize("window", WINDOWS, ids=str)
+def test_tiff_reader_keeps_pixels_where_a_fourth_band_is_zero(tmp_path: Path, window: Window) -> None:
+    # GDAL takes the fourth band of a 4-band 8-bit image for alpha, e.g. the near-infrared band of RGBI imagery. Pixels
+    # where it is 0 are still image data, not to be replaced with the fill value
+    image = np.random.default_rng(0).integers(1, 255, size=(4, SAFE_SIZE, SAFE_SIZE)).astype(np.uint8)
+    image[3, ::2] = 0
+    reader = TIFFReader(write_raster(tmp_path / "image.tif", image))
+
+    data = reader.read_window(window, band_order=[1, 2, 3, 4], boundless=True, fill_value=FILL)
+
+    np.testing.assert_array_equal(data, _expected(image, window, [1, 2, 3, 4]))
