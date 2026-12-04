@@ -119,8 +119,8 @@ are available on [Zenodo](https://doi.org/10.5281/zenodo.20106069), and the pre-
 ### Credit
 
 !!! quote "Who to credit"
-    Developed by **Dr. Mohsen Ghanbari _et al._** at [Spectral Lab](https://uvicspectral.com/), University of
-    Victoria, and integrated into Habitat-Mapper from the original code at
+    Developed by **Dr. Mohsen Ghanbari** ([@m5ghanba](https://github.com/m5ghanba)) _et al._ at
+    [Spectral Lab](https://uvicspectral.com/), University of Victoria, and integrated into Habitat-Mapper from the original code at
     [github.com/m5ghanba/skema](https://github.com/m5ghanba/skema/). If you use `kelp-skema` in your research,
     please cite:
 
