@@ -43,8 +43,10 @@ models as part of a postdoctoral project at [Spectral Lab](https://uvicspectral.
 
 ### Seb Dalgarno
 
-Seb Dalgarno ([@sebdalgarno](https://github.com/sebdalgarno)) trained the [`eelgrass-rgb`](models/eelgrass.md)
-model using eelgrass training data from the Hakai Institute.
+[Seb Dalgarno](https://www.poissonconsulting.ca/author/seb-dalgarno/) (MSc, RPBio)
+([@sebdalgarno](https://github.com/sebdalgarno)), a Senior Quantitative Ecologist at
+[Poisson Consulting](https://www.poissonconsulting.ca/), trained the [`eelgrass-rgb`](models/eelgrass.md) model
+using eelgrass training data from the Hakai Institute.
 
 ## Contact
 
