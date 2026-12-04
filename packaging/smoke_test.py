@@ -1,8 +1,9 @@
-"""Check that a frozen `hab` executable can segment an image.
+"""Check that a frozen build can segment an image, and that the desktop app starts.
 
-Usage: python packaging/smoke_test.py dist/habitat-mapper/hab
+Usage: python packaging/smoke_test.py dist/habitat-mapper/hab [dist/habitat-mapper/Habitat-Mapper]
 """
 
+import os
 import subprocess  # noqa: S404
 import sys
 import tempfile
@@ -13,10 +14,13 @@ import rasterio
 from rasterio.transform import from_origin
 
 SIZE = 1024
+# The smallest RGB model, to keep the download short. Its weights are in a separate .onnx.data file, which also
+# checks that the frozen build can load models stored that way.
+MODEL = "eelgrass-rgb"
 
 
 def main() -> None:
-    """Segment a random RGB GeoTIFF with the frozen executable and check the output.
+    """Segment a random RGB GeoTIFF with the frozen `hab` and check the output, then start and quit the app.
 
     Raises:
         SystemExit: If the executable fails or writes an unexpected output.
@@ -41,11 +45,15 @@ def main() -> None:
             dst.write(rng.integers(0, 256, (3, SIZE, SIZE), dtype=np.uint8))
 
         subprocess.run([hab, "devices"], check=True)  # noqa: S603
-        subprocess.run([hab, "segment", "kelp-rgb", img_path, out_path], check=True)  # noqa: S603
+        subprocess.run([hab, "segment", MODEL, img_path, out_path], check=True)  # noqa: S603
 
         with rasterio.open(out_path) as src:
             if (src.height, src.width) != (SIZE, SIZE):
                 raise SystemExit(f"Output is {src.height}x{src.width}, expected {SIZE}x{SIZE}")
+
+    if len(sys.argv) > 2:
+        gui = Path(sys.argv[2]).resolve()
+        subprocess.run([gui], env={**os.environ, "HAB_GUI_SMOKE_TEST": "1"}, check=True, timeout=120)  # noqa: S603
     print("Smoke test passed")  # noqa: T201
 
 

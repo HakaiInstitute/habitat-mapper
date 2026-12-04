@@ -1,6 +1,6 @@
 # Install for Python Users
 
-Habitat-Mapper is published on [PyPI](https://pypi.org/project/habitat-mapper) and supports Python 3.11 to 3.14.
+Habitat-Mapper is published on [PyPI](https://pypi.org/project/habitat-mapper) and supports Python 3.11.5 to 3.14.
 Install it into a virtual environment so its dependencies don't conflict with system packages.
 
 === "uv project"
@@ -18,6 +18,17 @@ Install it into a virtual environment so its dependencies don't conflict with sy
 This installs the `habitat_mapper` Python package and the `hab` command line tool into the same environment.
 Model weights are not bundled. Each model downloads to a local cache the first time you use it. To clear that
 cache, run `hab clean`.
+
+The cache is in your user cache folder:
+
+| System  | Model cache                                     |
+|---------|-------------------------------------------------|
+| Windows | `%LOCALAPPDATA%\hakai\habitat_mapper\Cache\models` |
+| macOS   | `~/Library/Caches/habitat_mapper/models`        |
+| Linux   | `~/.cache/habitat_mapper/models`                |
+
+Each file downloads to a temporary `.part` file and is only moved into the cache once it is complete, so an interrupted
+download is started again the next time instead of leaving a broken model behind.
 
 ## GPU acceleration
 

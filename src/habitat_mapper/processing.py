@@ -5,7 +5,7 @@ from __future__ import annotations
 import math
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, Protocol
 
 import cv2
 import numpy as np
@@ -13,69 +13,131 @@ import rasterio
 from loguru import logger
 from rasterio.windows import Window
 
-from habitat_mapper.config import ProcessingConfig
+from habitat_mapper.config import ProcessingConfig, SegmentOptions
 from habitat_mapper.hann import BartlettHannKernel, NumpyMemoryRegister
-from habitat_mapper.progress import NullProgressReporter, ProgressReporter, RichProgressReporter
+from habitat_mapper.progress import NullProgressReporter, ProgressReporter
 from habitat_mapper.utils import batched
 
 if TYPE_CHECKING:
-    from collections.abc import Callable, Generator, Iterable
+    from collections.abc import Callable, Generator, Iterable, Iterator, Sequence
 
-    from habitat_mapper.model import ONNXModel
+    from habitat_mapper.config import ModelConfig
     from habitat_mapper.reader import ImageReader
+
+
+def _tile_count(size: int, tile_size: int, stride: int) -> int:
+    """Count the tiles needed along one side of an image for the last tile to reach its end.
+
+    Returns:
+        The number of tiles.
+    """
+    return 1 if size <= tile_size else math.ceil((size - tile_size) / stride) + 1
 
 
 class ProcessingCancelled(Exception):  # noqa: N818
     """Raised when processing is cancelled before it finishes."""
 
 
-@dataclass
-class ImageProcessor:
-    """High-level image processor that orchestrates model inference and tiled processing."""
+class ProcessingObserver(Protocol):
+    """Follows an image as it is processed, e.g. to preview the result while it is made."""
 
-    model: ONNXModel
+    def image_started(self, height: int, width: int) -> None:
+        """Called once the image is opened, with its size in pixels."""
+        ...
+
+    def batch_started(self, windows: Sequence[Window]) -> None:
+        """Called before each batch with its tiles, which can extend past the bottom and right of the image.
+
+        If the blur or morphological filters are on, also called before each tile they filter, once the model is done.
+        """
+        ...
+
+    def segmenting(self, windows: Sequence[Window]) -> None:
+        """Called before the model segments a batch, with its tiles that aren't blank.
+
+        Blank tiles, e.g. background past the edge of an orthomosaic, aren't sent to the model.
+        """
+        ...
+
+    def written(self, window: Window, data: np.ndarray) -> None:
+        """Called with each part of the result as it is written, then again as the filters rewrite it, if on."""
+        ...
+
+
+class Segmenter(Protocol):
+    """What ImageProcessor needs from a model. ONNXModel is one."""
+
+    @property
+    def cfg(self) -> ModelConfig:
+        """The model's configuration."""
+        ...
+
+    @property
+    def input_size(self) -> int | None:
+        """The square tile size the model takes, or None if it takes any size."""
+        ...
+
+    def predict(self, batch: np.ndarray, max_pixel_value: float) -> np.ndarray:
+        """Score each class for a batch of tiles with shape [batch_size, channels, height, width]."""
+        ...
+
+    def postprocess(self, batch: np.ndarray) -> np.ndarray:
+        """Turn the scores for one tile into class labels."""
+        ...
+
+
+def band_order_for(cfg: ModelConfig, band_order: list[int] | None) -> list[int]:
+    """Check a band order against the number of bands a model takes.
+
+    Args:
+        cfg: The model's configuration.
+        band_order: Band numbers, starting at 1, or None for the image's first bands in order.
+
+    Returns:
+        The band order to use.
+
+    Raises:
+        ValueError: If band_order doesn't have one band for each of the model's inputs.
+    """
+    channels = cfg.input_channels
+    band_order = band_order or list(range(1, channels + 1))
+    if len(band_order) != channels:
+        raise ValueError(f"{cfg.name} takes {channels} bands, but band_order has {len(band_order)}.")
+    return band_order
+
+
+@dataclass(frozen=True)
+class ImageProcessor:
+    """Segments a large image tile by tile, blending overlapping tiles, then smooths the result."""
+
+    model: Segmenter
     config: ProcessingConfig
-    reporter_cls: Callable[[], ProgressReporter] = field(default=RichProgressReporter)
+    progress: Callable[[], ProgressReporter] = field(default=NullProgressReporter)
 
     @classmethod
     def from_model(
         cls,
-        model: ONNXModel,
+        model: Segmenter,
+        options: SegmentOptions | None = None,
         *,
-        crop_size: int | None = None,
-        batch_size: int = 1,
-        blur_kernel_size: int = 0,
-        morph_kernel_size: int = 0,
-        band_order: list[int] | None = None,
-        quiet: bool = False,
+        progress: Callable[[], ProgressReporter] = NullProgressReporter,
     ) -> ImageProcessor:
-        """Create an ImageProcessor from a model with processing parameters.
+        """Resolve the options against the model, e.g. using the model's tile size.
+
+        The band order is checked with `band_order_for`, which raises a ValueError if it doesn't suit the model.
 
         Args:
-            model: The ONNX model to use
-            crop_size: Tile size for processing (uses model's preferred size if None)
-            batch_size: Batch size for processing
-            blur_kernel_size: Size of median blur kernel (must be odd, 0 to disable)
-            morph_kernel_size: Size of morphological kernel (0 to disable)
-            band_order: List of band indices (1-based like GDAL)
-            quiet: If True, use NullProgressReporter to suppress all progress output.
+            model: The model to run.
+            options: Processing options. Defaults to SegmentOptions().
+            progress: Makes the progress reporter for each stage.
 
         Returns:
             Configured ImageProcessor instance
-
-        Raises:
-            ValueError: If band_order contains invalid indices
         """
-        if band_order is None:
-            band_order = [i + 1 for i in range(model.cfg.input_channels)]
-        else:
-            if max(band_order) > model.cfg.input_channels:
-                raise ValueError(
-                    f"band_order contains index {max(band_order)} which exceeds model input "
-                    f"channels ({model.cfg.input_channels})",
-                )
+        options = options or SegmentOptions()
+        band_order = band_order_for(model.cfg, options.band_order)
 
-        model._quiet = quiet  # propagate so any download triggered by input_size is quiet
+        crop_size = options.crop_size
         if crop_size is None:
             crop_size = model.input_size or 1024
         elif model.input_size is not None and crop_size != model.input_size:
@@ -87,19 +149,19 @@ class ImageProcessor:
 
         config = ProcessingConfig(
             crop_size=crop_size,
-            batch_size=batch_size,
-            blur_kernel_size=blur_kernel_size,
-            morph_kernel_size=morph_kernel_size,
+            batch_size=options.batch_size,
+            blur_kernel_size=options.blur_kernel_size,
+            morph_kernel_size=options.morph_kernel_size,
             band_order=band_order,
         )
-        reporter_cls = NullProgressReporter if quiet else RichProgressReporter
-        return cls(model=model, config=config, reporter_cls=reporter_cls)
+        return cls(model=model, config=config, progress=progress)
 
     def run(
         self,
         img_path: str | Path,
         output_path: str | Path,
         cancel: Callable[[], bool] | None = None,
+        observer: ProcessingObserver | None = None,
     ) -> None:
         """Process a raster file with tiled segmentation.
 
@@ -107,192 +169,169 @@ class ImageProcessor:
             img_path: Path to input raster or SAFE directory
             output_path: Path to output segmentation raster
             cancel: Called before each batch. If it returns True, processing stops and the partial output is deleted.
+            observer: Told about each batch and each part of the result as it is written.
 
         Raises:
             ProcessingCancelled: If cancel returned True.
         """
-        # The model config is shared by every run, so don't keep the pixel range detected from this image
-        max_pixel_value = self.model.cfg.max_pixel_value
         try:
-            self._run(img_path, output_path, cancel)
+            self._run(img_path, output_path, cancel, observer)
         except ProcessingCancelled:
             Path(output_path).unlink(missing_ok=True)
             raise
-        finally:
-            self.model.cfg.max_pixel_value = max_pixel_value
 
     def _run(
         self,
         img_path: str | Path,
         output_path: str | Path,
         cancel: Callable[[], bool] | None,
+        observer: ProcessingObserver | None,
     ) -> None:
-        """Process a raster file with tiled segmentation. See run.
-
-        Raises:
-            ValueError: If the image data type isn't supported.
-            ProcessingCancelled: If cancel returned True.
-        """
-        register = None
-
+        """Process a raster file with tiled segmentation. See run."""
         # Instantiate the image reader using model configuration
         with self.model.cfg.get_reader(img_path) as reader:
             # Get raster properties
-            height, width = reader.height, reader.width
-            dtype = reader.dtype
+            if observer is not None:
+                observer.image_started(reader.height, reader.width)
 
-            # For TIFF, we can get the profile; for other formats, create a minimal one
+            # The output has the input's size and location, with one band of class values
+            profile = {
+                **reader.profile,
+                "dtype": "uint8",
+                "count": 1,
+                "compress": "lzw",
+                "nodata": self.model.cfg.nodata_value,
+            }
+
+            # With filters on, the model's result goes to a temporary file that the filters then read from, so that
+            # each filter tile sees only unfiltered pixels
+            overlap = self._filter_overlap()
+            output_path = Path(output_path)
+            segmented_path = output_path.with_name(f".{output_path.stem}.unfiltered{output_path.suffix}")
+            if not overlap:
+                segmented_path = output_path
+
             try:
-                from habitat_mapper.reader import TIFFReader
+                self._segment(reader, segmented_path, profile, cancel, observer)
+                if overlap:
+                    self._apply_final_postprocessing(segmented_path, output_path, overlap, observer)
+            finally:
+                if segmented_path != output_path:
+                    segmented_path.unlink(missing_ok=True)
 
-                if isinstance(reader, TIFFReader):
-                    profile = reader.profile.copy()
-                else:
-                    profile = self._create_profile_from_reader(reader)
-            except ImportError:
-                profile = self._create_profile_from_reader(reader)
+    def _segment(
+        self,
+        reader: ImageReader,
+        output_path: Path,
+        profile: dict[str, Any],
+        cancel: Callable[[], bool] | None,
+        observer: ProcessingObserver | None,
+    ) -> None:
+        """Segment the image tile by tile, blending overlapping tiles, and write the class of each pixel.
 
-            if self.model.cfg.max_pixel_value == "auto":
-                # Automatically determine max pixel value based on dtype
-                if dtype == "uint8":
-                    self.model.cfg.max_pixel_value = 255
-                elif dtype == "uint16":
-                    self.model.cfg.max_pixel_value = 65535
-                elif dtype in ["float16", "float32", "float64"]:
-                    # Warn that float types should be normalized
-                    logger.warning(
-                        "Warning: Input image has float data type. "
-                        "Ensure pixel values are in range [0,1] to avoid unexpected results."
+        Raises:
+            ProcessingCancelled: If cancel returned True.
+        """
+        register = None
+        height, width = reader.height, reader.width
+        max_pixel_value = self.model.cfg.max_pixel_value_for(reader.dtype)
+
+        # Full-size tiles, which can extend past the bottom and right of the image. They are read boundless
+        windows = list(
+            self._generate_windows(height, width, tile_size=self.config.crop_size, stride=self.config.stride)
+        )
+        window_batches = list(batched(windows, n=self.config.batch_size))
+
+        with rasterio.open(output_path, "w", **profile) as dst:
+            with self.progress() as reporter:
+                task = reporter.add_task("Segmenting", total=len(window_batches))
+                for window_batch in window_batches:
+                    if cancel is not None and cancel():
+                        raise ProcessingCancelled
+                    if observer is not None:
+                        observer.batch_started(window_batch)
+
+                    # Read tile data from source raster
+                    input_batch = self._load_batch(reader, window_batch)
+
+                    # Tiles of one flat value have nothing to segment, so they aren't sent to the model
+                    blank = np.array([np.all(img == img.flat[0]) for img in input_batch], dtype=bool)
+                    if observer is not None:
+                        observer.segmenting([w for w, b in zip(window_batch, blank, strict=True) if not b])
+                    predictions = iter(
+                        self.model.predict(input_batch[~blank], max_pixel_value) if not blank.all() else ()
                     )
-                    self.model.cfg.max_pixel_value = 1.0
-                else:
-                    raise ValueError(
-                        f"Unsupported image data type {dtype} for model. "
-                        f"Convert your image to uint8 or uint16 before processing."
-                    )
 
-            # Update profile for output
-            profile.update({"dtype": "uint8", "count": 1, "compress": "lzw", "nodata": self.model.cfg.nodata_value})
-
-            # Calculate extended dimensions to accommodate full tiles
-            extended_height, extended_width = self._calculate_extended_dimensions(
-                height,
-                width,
-                self.config,
-            )
-
-            # Generate tiles and process in batches
-            windows = list(
-                self._generate_windows(
-                    extended_height, extended_width, tile_size=self.config.crop_size, stride=self.config.stride
-                ),
-            )
-
-            window_batches = list(batched(windows, n=self.config.batch_size))
-
-            with rasterio.open(output_path, "w", **profile) as dst:
-                with self.reporter_cls() as reporter:
-                    task = reporter.add_task("Segmenting", total=len(window_batches))
-                    for window_batch in window_batches:
-                        if cancel is not None and cancel():
-                            raise ProcessingCancelled
-
-                        # Read tile data from source raster
-                        input_batch = self._load_batch(reader, window_batch)
-
-                        # Shortcut to write the default value if all pixels have the same value in each img
-                        blank = np.array([np.all(img == img.flat[0]) for img in input_batch], dtype=bool)
-                        for window in (w for w, b in zip(window_batch, blank) if b):
-                            clipped_window = self._clip_window_to_image_bounds(window, height, width)
-
-                            # Skip windows that are completely outside the image bounds
-                            if clipped_window is not None:
-                                data = np.full(
-                                    (clipped_window.height, clipped_window.width),
-                                    self.model.cfg.default_output_value,
-                                    dtype=np.uint8,
-                                )
-                                dst.write(data, 1, window=clipped_window)
-
-                        # Remove blank tiles from batch
-                        window_batch = tuple(w for w, b in zip(window_batch, blank) if not b)
-                        input_batch = input_batch[~blank]
-
-                        # If all windows were removed, skip processing and update progress
-                        if len(window_batch) == 0:
-                            task.update(advance=1)
-                            continue
-
-                        # Process batch through model
-                        result_batch = self.model._predict(input_batch)
-
-                        if register is None:
-                            num_classes = result_batch.shape[1]
+                    for window, is_blank in zip(window_batch, blank, strict=True):
+                        model_output = None if is_blank else next(predictions)
+                        if register is None and model_output is not None:
                             register = NumpyMemoryRegister(
                                 image_width=width,
-                                register_depth=num_classes,
+                                # One more than the classes, to count how much of each pixel tiles covered
+                                register_depth=model_output.shape[0] + 1,
                                 window_size=self.config.crop_size,
                                 kernel=BartlettHannKernel,
                             )
-
-                        # Apply post-processing to each result
-                        for read_window, model_output in zip(
-                            window_batch,
-                            result_batch,
-                            strict=False,
-                        ):
-                            clipped_window = self._clip_window_to_image_bounds(read_window, height, width)
-
-                            # Skip windows that are completely outside the image bounds
-                            if clipped_window is None:
-                                continue
-
-                            # Edge detection based on clipped window
-                            is_top = clipped_window.row_off == 0
-                            is_bottom = clipped_window.row_off + clipped_window.height >= height
-                            is_left = clipped_window.col_off == 0
-                            is_right = clipped_window.col_off + clipped_window.width >= width
-
-                            data, write_window = register._step(
-                                model_output,
-                                clipped_window,
-                                top=is_top,
-                                bottom=is_bottom,
-                                left=is_left,
-                                right=is_right,
-                            )
-                            data = self.model._postprocess(data)
+                        for write_window, data in self._blend(register, window, model_output, height, width):
                             dst.write(data, 1, window=write_window)
+                            if observer is not None:
+                                observer.written(write_window, data)
 
-                        task.update(advance=1)
+                    task.update(advance=1)
 
-            # Apply final post-processing
-            self._apply_final_postprocessing(output_path)
+    def _blend(
+        self,
+        register: NumpyMemoryRegister | None,
+        window: Window,
+        model_output: np.ndarray | None,
+        height: int,
+        width: int,
+    ) -> Iterator[tuple[Window, np.ndarray]]:
+        """Blend one tile's class scores with its neighbours', and yield the parts of the result that are now final.
 
-    def _create_profile_from_reader(self, reader: ImageReader) -> dict[str, Any]:
-        """Create a rasterio profile from an ImageReader.
+        Every tile must be passed in order, blank or not, as the register expects the tiles in rows at half-tile
+        steps. A blank tile adds nothing to the pixels it covers. Pixels no tile with something to segment covered
+        get the model's default output value.
 
         Args:
-            reader: ImageReader instance to extract properties from
+            register: Holds the blended scores, or None if no tile so far had anything to segment.
+            window: The tile, which can extend past the bottom and right of the image.
+            model_output: The model's scores for the tile, or None if the tile is blank.
+            height: Height of the image.
+            width: Width of the image.
 
-        Returns:
-            Dictionary suitable for rasterio profile
+        Yields:
+            Windows of the output and their class values.
         """
-        profile = {
-            "driver": "GTiff",
-            "height": reader.height,
-            "width": reader.width,
-            "count": 1,
-            "dtype": "uint8",
-        }
+        clipped_window = self._clip_window_to_image_bounds(window, height, width)
+        if clipped_window is None:
+            return
+        default = self.model.cfg.default_output_value
 
-        # Add CRS and transform if available
-        if reader.crs is not None:
-            profile["crs"] = reader.crs
-        if reader.transform is not None:
-            profile["transform"] = reader.transform
+        if register is None:
+            # Only blank tiles so far, so nothing to blend
+            yield clipped_window, np.full((clipped_window.height, clipped_window.width), default, dtype=np.uint8)
+            return
 
-        return profile
+        scores = None
+        if model_output is not None:
+            coverage = np.ones((1, *model_output.shape[1:]), dtype=model_output.dtype)
+            scores = np.concatenate([model_output, coverage])
+
+        blended, write_window = register._step(
+            scores,
+            clipped_window,
+            top=clipped_window.row_off == 0,
+            bottom=clipped_window.row_off + clipped_window.height >= height,
+            left=clipped_window.col_off == 0,
+            right=clipped_window.col_off + clipped_window.width >= width,
+        )
+        if blended is None:
+            # No tile with something to segment covered these pixels
+            yield write_window, np.full((write_window.height, write_window.width), default, dtype=np.uint8)
+            return
+        classes = self.model.postprocess(blended[:-1])
+        yield write_window, np.where(blended[-1] > 0, classes, default).astype(np.uint8)
 
     def _load_batch(
         self,
@@ -308,109 +347,71 @@ class ImageProcessor:
         Returns:
             Numpy array of shape [batch_size, channels, height, width] containing the tile data.
         """
-        tile_data = []
-        for window in windows:
-            # Use boundless reading to handle out-of-bounds areas with fill_value=0
-            tile_img = reader.read_window(
-                window=window,
-                band_order=self.config.band_order,
-                boundless=True,
-                fill_value=0,
-            )
-            _, th, tw = tile_img.shape
+        # Readers fill the parts of a tile past the image's edges with 0, so every tile is full size
+        tiles = [
+            reader.read_window(window=window, band_order=self.config.band_order, boundless=True, fill_value=0)
+            for window in windows
+        ]
+        return np.stack(tiles, axis=0)
 
-            # Pad out to tile size if needed (shouldn't be necessary with boundless reading)
-            if th < self.config.crop_size or tw < self.config.crop_size:
-                tile_img = np.pad(
-                    tile_img,
-                    (
-                        (0, 0),
-                        (0, self.config.crop_size - th),
-                        (0, self.config.crop_size - tw),
-                    ),
-                    mode="constant",
-                    constant_values=0,
-                )
+    def _filter_overlap(self) -> int:
+        """How far a filtered pixel can depend on its neighbours, so how much filter tiles must overlap.
 
-            tile_data.append(tile_img)
+        The median blur reaches out by its radius. Opening and then closing apply four erosions and dilations, each
+        reaching out by the morphological kernel's radius.
 
-        # Stack into batch array [b, c, h, w]
-        return np.stack(tile_data, axis=0)
+        Returns:
+            The distance in pixels, or 0 if no filter is on.
+        """
+        blur = (self.config.blur_kernel_size - 1) // 2 if self.config.apply_median_blur else 0
+        morph = (self.config.morph_kernel_size - 1) // 2 if self.config.apply_morphological_ops else 0
+        return blur + 4 * morph
 
     def _apply_final_postprocessing(
         self,
-        dst_path: str | Path,
+        src_path: Path,
+        dst_path: Path,
+        overlap: int,
+        observer: ProcessingObserver | None = None,
     ) -> None:
-        """Apply final post-processing using tiled approach for large rasters.
+        """Filter the segmented result in overlapping tiles, giving the same result as filtering it whole.
 
         Args:
-            dst_path: Destination rasterio dataset writer.
+            src_path: The unfiltered result.
+            dst_path: Where to write the filtered result.
+            overlap: How far a filtered pixel depends on its neighbours. See `_filter_overlap`.
+            observer: Told about each tile being filtered and each filtered part as it is written.
         """
-        if not (self.config.apply_median_blur or self.config.apply_morphological_ops):
-            return  # No processing needed
+        with rasterio.open(src_path) as src, rasterio.open(dst_path, "w", **src.profile) as dst:
+            height, width = src.height, src.width
 
-        # Calculate required overlap for operations
-        blur_overlap = (self.config.blur_kernel_size - 1) // 2 if self.config.apply_median_blur else 0
-        morph_overlap = (self.config.morph_kernel_size - 1) // 2 if self.config.apply_morphological_ops else 0
-        overlap = max(blur_overlap, morph_overlap)
-
-        if overlap == 0:
-            return
-
-        # Process in tiles with overlap
-        with rasterio.open(str(dst_path), "r+") as dst:
-            height, width = dst.height, dst.width
-
-            # Use smaller tiles for post-processing to manage memory
-            tile_size = min(512, self.config.crop_size)
-            # Calculate stride to create overlapping tiles
+            # Small tiles keep memory use down, but each must be wider than the overlap at both of its sides
+            tile_size = max(min(512, self.config.crop_size), 4 * overlap)
             stride = tile_size - 2 * overlap
+            windows = list(self._generate_windows(height, width, tile_size=tile_size, stride=stride, boundless=False))
 
-            # Generate overlapping windows for post-processing
-            windows = self._generate_windows(
-                height,
-                width,
-                tile_size=tile_size,
-                stride=stride,
-                boundless=False,
-            )
+            with self.progress() as reporter:
+                task = reporter.add_task("Filtering", total=len(windows))
+                for window in windows:
+                    if observer is not None:
+                        observer.batch_started([window])
+                    tile_data = src.read(1, window=window)
 
-            windows_list = list(windows)
-            if windows_list:  # Only show progress if there are windows to process
-                with self.reporter_cls() as reporter:
-                    task = reporter.add_task("Post-processing", total=len(windows_list))
-                    for window in windows_list:
-                        # Read tile with overlap
-                        tile_data = dst.read(1, window=window)
+                    if self.config.apply_median_blur:
+                        tile_data = cv2.medianBlur(tile_data, self.config.blur_kernel_size)
 
-                        # Apply median blur (key for quality improvement)
-                        if self.config.apply_median_blur:
-                            blur_size = self.config.blur_kernel_size
-                            if blur_size % 2 == 0:
-                                blur_size += 1  # Ensure odd size
-                            tile_data = cv2.medianBlur(tile_data, blur_size)
+                    if self.config.apply_morphological_ops:
+                        kernel_size = self.config.morph_kernel_size
+                        kernel = np.ones((kernel_size, kernel_size), np.uint8)
+                        # Opening removes specks, then closing fills gaps
+                        tile_data = cv2.morphologyEx(tile_data, cv2.MORPH_OPEN, kernel)
+                        tile_data = cv2.morphologyEx(tile_data, cv2.MORPH_CLOSE, kernel)
 
-                        # Apply morphological operations if enabled
-                        if self.config.morph_kernel_size > 0:
-                            kernel_size = self.config.morph_kernel_size
-                            kernel = np.ones((kernel_size, kernel_size), np.uint8)
-
-                            # Opening (remove noise)
-                            tile_data = cv2.morphologyEx(
-                                tile_data,
-                                cv2.MORPH_OPEN,
-                                kernel,
-                            )
-                            # Closing (fill gaps)
-                            tile_data = cv2.morphologyEx(
-                                tile_data,
-                                cv2.MORPH_CLOSE,
-                                kernel,
-                            )
-
-                        # Place result, removing overlap except at boundaries
-                        self._place_window_result(dst, window, tile_data, overlap)
-                        task.update(advance=1)
+                    # Keep only the part of the tile far enough from its edges, except at the image's edges
+                    write_window, written = self._place_window_result(dst, window, tile_data, overlap)
+                    if observer is not None:
+                        observer.written(write_window, written)
+                    task.update(advance=1)
 
     @staticmethod
     def _clip_window_to_image_bounds(
@@ -443,42 +444,6 @@ class ImageProcessor:
         )
 
     @staticmethod
-    def _calculate_extended_dimensions(
-        height: int,
-        width: int,
-        config: ProcessingConfig,
-    ) -> tuple[int, int]:
-        """Calculate extended dimensions to fit complete tiles.
-
-        Args:
-            height: Original height of the image.
-            width: Original width of the image.
-            config: Processing configuration.
-
-        Returns:
-            Tuple of (extended_height, extended_width) that ensures full tile coverage.
-        """
-        tile_size = config.crop_size
-        stride = config.stride
-
-        # Calculate number of tiles needed using same logic as _generate_windows
-        if height <= tile_size:
-            tiles_y = 1
-        else:
-            tiles_y = math.ceil((height - tile_size) / stride) + 1
-
-        if width <= tile_size:
-            tiles_x = 1
-        else:
-            tiles_x = math.ceil((width - tile_size) / stride) + 1
-
-        # Calculate extended dimensions to ensure full coverage
-        extended_height = (tiles_y - 1) * stride + tile_size
-        extended_width = (tiles_x - 1) * stride + tile_size
-
-        return max(extended_height, height), max(extended_width, width)
-
-    @staticmethod
     def _generate_windows(
         height: int,
         width: int,
@@ -499,20 +464,8 @@ class ImageProcessor:
         Yields:
             Window objects for each tile.
         """
-        # Calculate number of tiles needed to ensure full coverage
-        # Use ceiling division to handle cases where dimensions don't align perfectly with stride
-        if height <= tile_size:
-            tiles_y = 1
-        else:
-            tiles_y = math.ceil((height - tile_size) / stride) + 1
-
-        if width <= tile_size:
-            tiles_x = 1
-        else:
-            tiles_x = math.ceil((width - tile_size) / stride) + 1
-
-        for y in range(tiles_y):
-            for x in range(tiles_x):
+        for y in range(_tile_count(height, tile_size, stride)):
+            for x in range(_tile_count(width, tile_size, stride)):
                 row_start = y * stride
                 col_start = x * stride
 
@@ -543,7 +496,7 @@ class ImageProcessor:
         window: Window,
         tile_result: np.ndarray,
         overlap: int,
-    ) -> None:
+    ) -> tuple[Window, np.ndarray]:
         """Place tile result into the full result array using overlap strategy.
 
         Args:
@@ -551,6 +504,9 @@ class ImageProcessor:
             window: Window object defining the region to write.
             tile_result: Result array from the model for the tile.
             overlap: Overlap size to handle edge cases.
+
+        Returns:
+            The window that was written and the data written to it.
         """
         # Calculate the region to copy (excluding overlap except at image boundaries)
         copy_row_start = window.row_off
@@ -583,3 +539,4 @@ class ImageProcessor:
         )
 
         dst.write(result, 1, window=write_window)
+        return write_window, result
