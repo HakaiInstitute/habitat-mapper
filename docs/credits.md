@@ -41,6 +41,11 @@ project. See [How to Cite](cite.md#the-models) for the associated paper.
 [github.com/m5ghanba/skema](https://github.com/m5ghanba/skema/). The work is described in
 [Ghanbari *et al.* (2026)](https://doi.org/10.3390/rs18203604). See [How to Cite](cite.md#the-models).
 
+### Seb Dalgarno
+
+Seb Dalgarno trained the [`eelgrass-rgb`](models/eelgrass.md) model using eelgrass training data from the Hakai
+Institute.
+
 ## Contact
 
 [Email us](mailto:habitat.mapper.support@hakai.org) or

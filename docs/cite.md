@@ -36,7 +36,7 @@ acknowledge the contributors below.
 | `kelp-ps8b`                            | Cavanaugh, K.C. *et al.* High-resolution planet Dove data identify local drivers of kelp canopy persistence. *Commun Earth Environ* (2026). [doi:10.1038/s43247-025-03134-y](https://doi.org/10.1038/s43247-025-03134-y) |
 | `kelp-skema`                           | Ghanbari, M. *et al.* Deep Learning-Based Mapping of Floating Kelp Forests from Sentinel-2 Imagery. *Remote Sensing* 18(20), 3604 (2026). [doi:10.3390/rs18203604](https://doi.org/10.3390/rs18203604) |
 | `mussel-rgb`, `mussel-gooseneck-rgb`   | Software citation above.                                                                                                        |
-| `eelgrass-rgb`                         | Software citation above.                                                                                                        |
+| `eelgrass-rgb`                         | Acknowledge Seb Dalgarno for training the model.                                                                                |
 
 ??? example "BibTeX for `kelp-skema`"
 
