@@ -30,5 +30,5 @@ SegFormer with a MiT-B2 encoder.
 ## Credit
 
 !!! quote "Who to credit"
-    Trained by **Seb Dalgarno** using eelgrass training data from the [Hakai Institute](https://hakai.org). See
-    [Credits](../credits.md) and [How to Cite](../cite.md).
+    Trained by **Seb Dalgarno** ([@sebdalgarno](https://github.com/sebdalgarno)) using eelgrass training data from the
+    [Hakai Institute](https://hakai.org). See [Credits](../credits.md) and [How to Cite](../cite.md).

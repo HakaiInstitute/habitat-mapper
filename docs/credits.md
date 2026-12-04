@@ -35,16 +35,16 @@ project. See [How to Cite](cite.md#the-models) for the associated paper.
 
 ### Dr. Mohsen Ghanbari
 
-[Dr. Mohsen Ghanbari](https://scholar.google.com/citations?user=9wytH0kAAAAJ&hl=en) *et al.* developed the
-[`kelp-skema`](models/kelp-satellite.md#kelp-skema) models as part of a postdoctoral project at
-[Spectral Lab](https://uvicspectral.com/). The models were integrated into Habitat-Mapper from the original code at
+[Dr. Mohsen Ghanbari](https://scholar.google.com/citations?user=9wytH0kAAAAJ&hl=en)
+([@m5ghanba](https://github.com/m5ghanba)) *et al.* developed the [`kelp-skema`](models/kelp-satellite.md#kelp-skema)
+models as part of a postdoctoral project at [Spectral Lab](https://uvicspectral.com/). The models were integrated into Habitat-Mapper from the original code at
 [github.com/m5ghanba/skema](https://github.com/m5ghanba/skema/). The work is described in
 [Ghanbari *et al.* (2026)](https://doi.org/10.3390/rs18203604). See [How to Cite](cite.md#the-models).
 
 ### Seb Dalgarno
 
-Seb Dalgarno trained the [`eelgrass-rgb`](models/eelgrass.md) model using eelgrass training data from the Hakai
-Institute.
+Seb Dalgarno ([@sebdalgarno](https://github.com/sebdalgarno)) trained the [`eelgrass-rgb`](models/eelgrass.md)
+model using eelgrass training data from the Hakai Institute.
 
 ## Contact
 
