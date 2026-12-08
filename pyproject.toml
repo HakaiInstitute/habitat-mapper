@@ -14,7 +14,7 @@ dependencies = [
     "numpy>=2.2.6",
     "onnxruntime>=1.31.1 ; platform_system == 'Darwin'",
     # The plugin is built against a specific ONNX Runtime API, so new releases are only allowed once tested
-    "onnxruntime-ep-webgpu>=0.4.0,<0.6",
+    "onnxruntime-ep-webgpu>=0.4.0,<0.7",
     "onnxruntime-gpu>=1.31.1 ; platform_system != 'Darwin'",
     "opencv-python-headless>=4.11.0.86",
     "platformdirs>=4.3.8",
