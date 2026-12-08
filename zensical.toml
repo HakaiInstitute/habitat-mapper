@@ -18,18 +18,24 @@ nav = [
     { "View Results in GIS" = "get-started/view-results.md" },
   ] },
   { "Guides" = [
-    { "Prepare Your Imagery" = "guides/prepare-imagery.md" },
-    { "Tune Processing" = "guides/tune-processing.md" },
-    { "Process Many Images" = "guides/batch-processing.md" },
-    { "Post-Process Drone Kelp" = "guides/post-process-kelp-drone.md" },
-    { "Use from Python" = "guides/python.md" },
-    { "Install for Python Users" = "guides/install-advanced.md" },
-    { "Upgrade to 0.17" = "guides/upgrade-to-0-17.md" },
-    { "Upgrade from Kelp-O-Matic" = "guides/upgrade-from-kom.md" },
+    { "Drone Kelp & Other Models" = [
+      { "Prepare Your Imagery" = "guides/prepare-imagery.md" },
+      { "Tune Processing" = "guides/tune-processing.md" },
+      { "Process Many Images" = "guides/batch-processing.md" },
+      { "Post-Process Drone Kelp" = "guides/post-process-kelp-drone.md" },
+    ] },
     { "Satellite Kelp with SKeMa" = [
       { "Download Sentinel-2 Data" = "guides/skema/download.md" },
       { "Run SKeMa" = "guides/skema/run.md" },
       { "Post-Process" = "guides/skema/post-process.md" },
+    ] },
+    { "For Python Users" = [
+      { "Use from Python" = "guides/python.md" },
+      { "Install for Python Users" = "guides/install-advanced.md" },
+    ] },
+    { "Upgrading" = [
+      { "Upgrade to 0.17" = "guides/upgrade-to-0-17.md" },
+      { "Upgrade from Kelp-O-Matic" = "guides/upgrade-from-kom.md" },
     ] },
   ] },
   { "Models" = [
