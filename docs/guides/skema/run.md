@@ -49,5 +49,5 @@ See [Process Many Images](../batch-processing.md) for more on batch processing.
 
 ## Next Step
 
-Once you have your output raster, continue to [Post-Process](post-process.md) to vectorize the result and optionally
-remove eelgrass false positives.
+Once you have your output raster, continue to [Post-Process](post-process.md) to vectorize the result, trim it to the
+BC Kelp Zone, and optionally remove subtidal eelgrass false positives.
